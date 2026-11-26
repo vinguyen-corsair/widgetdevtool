@@ -611,6 +611,22 @@ class WindowTests(PageTestCase):
             self.assertEqual(dialog.target, target)
             dialog.close()
 
+    def test_the_button_builds_for_icue5_directly_while_icue_apps_is_hidden(self) -> None:
+        from widgetdevtool.main_window import SHOW_ICUEAPPS_BUILD
+        if SHOW_ICUEAPPS_BUILD:
+            self.skipTest("the iCUE 5 / iCUE Apps menu is shown")
+        helper = PackagerCase("run")
+        helper.setUp()
+        self.addCleanup(helper.doCleanups)
+        self.assertIsNone(self.window.package_button.menu())  # no menu, no arrow
+        self.assertTrue(self.window.load_folder(helper.src))
+        self.assertTrue(self.wait(lambda: self.window.state is State.LOADED))
+        self.window.package_button.click()
+        dialog = self.window._package_dialog
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.target, TARGET_ICUE5)
+        self.assertFalse(dialog.target_combo.isVisibleTo(dialog))  # iCUE Apps cannot be chosen in the dialog either
+
     def test_no_widget_open_gives_no_dialog(self) -> None:
         self.assertIsNone(self.window.open_package_dialog())
         self.assertIsNone(self.window.open_package_dialog(target=TARGET_ICUEAPPS))

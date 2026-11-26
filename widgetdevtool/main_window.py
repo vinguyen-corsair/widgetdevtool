@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 
 from . import icons, theme
 
-from .icue_import import build_instance, personalization_values
+from .icue_import import build_instance, default_storage_path, personalization_values
 from .import_dialog import ImportDialog
 from .package_dialog import PackageDialog
 from .packager import TARGET_ICUE5, TARGET_ICUEAPPS
@@ -89,6 +89,7 @@ SIZE_TOOLTIP = ("Widget size: how big the widget is on the device (S / M / L / X
 SCALE_TOOLTIP = ("Preview scale: how the viewport is drawn in this window. It never changes the page size. Native 1:1 is exact; "
                  "Visual Fit and zooms are EXPERIMENTAL (they change devicePixelRatio).")
 CONSOLE_HEIGHT = 170
+SHOW_ICUEAPPS_BUILD = False  # hidden for now: Build Package builds for iCUE 5 only. True brings back the iCUE 5 / iCUE Apps menu.
 PREVIEW_COMFORT_WIDTH = 520
 PREVIEW_COMFORT_HEIGHT = 420
 CONSOLE_MIN_HEIGHT = 96
@@ -108,6 +109,12 @@ class State(Enum):
 
 
 STATE_TONES = {State.IDLE: "neutral", State.LOADING: "info", State.LOADED: "success", State.LOAD_FAILED: "error", State.INVALID: "error"}
+
+
+def uses_sensors(check: WidgetCheck | None) -> bool:
+    """True when the widget's manifest declares the Sensorsdataprovider plugin (required_plugins)."""
+    plugins = (check.manifest or {}).get("required_plugins") if check is not None else None
+    return isinstance(plugins, list) and any("sensorsdataprovider" in str(p).lower() for p in plugins)
 
 
 class MainWindow(QMainWindow):
@@ -228,7 +235,8 @@ class MainWindow(QMainWindow):
                                          tooltip="Read-only: read an iCUE dashlcd storage file and create a NEW instance with the stored settings.")
         self.import_icue_button.clicked.connect(self.open_import_dialog)
         self.package_button = button("Build Package", "package", variant="primary", shortcut="Ctrl+Shift+B",
-                                     tooltip="Build a .icuewidget file of the active widget: choose Build for iCUE 5 or Build for iCUE Apps.")
+                                     tooltip="Build a .icuewidget file of the active widget (iCUE 5 format)." if not SHOW_ICUEAPPS_BUILD else
+                                             "Build a .icuewidget file of the active widget: choose Build for iCUE 5 or Build for iCUE Apps.")
         self.package_menu = QMenu(self.package_button)
         self.package_icue5_action = self.package_menu.addAction(icons.icon("package"), "Build for iCUE 5")
         self.package_icue5_action.setToolTip("iCUE 5 format (as the working WidgetsXE packages); manifest unchanged, no icuewidget validate")
@@ -237,11 +245,14 @@ class MainWindow(QMainWindow):
         self.package_icueapps_action.setToolTip("Official icuewidget CLI on a temporary copy: validate, then package")
         self.package_icueapps_action.triggered.connect(lambda: self.open_package_dialog(target=TARGET_ICUEAPPS))
         self.package_menu.setToolTipsVisible(True)
-        self.package_button.setMenu(self.package_menu)
+        if SHOW_ICUEAPPS_BUILD:
+            self.package_button.setMenu(self.package_menu)
+        else:  # one target: the button builds directly (no menu, no arrow)
+            self.package_button.clicked.connect(lambda: self.open_package_dialog(target=TARGET_ICUE5))
         self.instances_toggle = button(icon="panel-left", variant="ghost", icon_only=True, checkable=True,
                                        tooltip="Show or hide the Instances panel", shortcut="Ctrl+Shift+E")
         self.inspector_toggle = button(icon="panel-right", variant="ghost", icon_only=True, checkable=True,
-                                       tooltip="Show or hide the inspector (Settings, Personalization, Sensors)", shortcut="Ctrl+Shift+S")
+                                       tooltip="Show or hide the inspector (Settings, Personalization, iCUE; Sensors for a widget that uses sensors)", shortcut="Ctrl+Shift+S")
         self.widgets_folder = WidgetsFolder()  # no UI: detected from the first opened widget, remembered, changed in the iCUE tab
         self.widgets_folder.changed.connect(self._on_widgets_folder_changed)
         bar = QHBoxLayout(self.top_bar)
@@ -506,6 +517,7 @@ class MainWindow(QMainWindow):
         self.icue_info_panel.changeFolderRequested.connect(self.choose_widgets_folder)
         self.inspector.addTab(self.icue_info_panel, "iCUE")
         self.inspector.setTabToolTip(3, "How iCUE identifies the active widget: typeId, group, preview panel, thumbnails and their checks.")
+        self.inspector.setTabVisible(self.inspector.indexOf(self.sensors_scroll), False)  # shown only for a widget that uses sensors
         bar = self.inspector.tabBar()
         bar.setUsesScrollButtons(False)  # never hidden tabs behind arrows: a too narrow panel elides the tab texts instead
         bar.setElideMode(Qt.TextElideMode.ElideRight)
@@ -1235,12 +1247,22 @@ class MainWindow(QMainWindow):
     def _refresh_icue_info(self) -> None:
         """The iCUE tab follows the active widget (or the rejected folder), its group counted among the Widget Library widgets."""
         check = self.current
+        self._refresh_sensors_tab(check)
         if check is None:
             self.icue_info_panel.clear()
             return
         if self.widgets_folder.adopt(check.folder):  # emits changed -> this method again, with the folder known
             return
         self.icue_info_panel.show_inspection(inspect(check.folder, self.widgets_folder.entries, self.device))
+
+    def _refresh_sensors_tab(self, check: WidgetCheck | None) -> None:
+        """The Sensors tab only matters to a widget that declares the Sensorsdataprovider plugin: hidden for every other widget."""
+        index = self.inspector.indexOf(self.sensors_scroll)
+        visible = uses_sensors(check)
+        if self.inspector.isTabVisible(index) != visible:
+            if not visible and self.inspector.currentIndex() == index:
+                self.inspector.setCurrentIndex(0)
+            self.inspector.setTabVisible(index, visible)
 
     def _on_widgets_folder_changed(self) -> None:
         folder = self.widgets_folder
@@ -1519,17 +1541,25 @@ class MainWindow(QMainWindow):
         if active is None or not active.check.ok:
             self._set_state(self.state, "Open a valid widget first: Build Package uses the active instance's source folder.")
             return None
-        dialog = PackageDialog(active.check.folder, settings=settings, parent=self, path_env=path_env, target=target)
+        dialog = PackageDialog(active.check.folder, settings=settings, parent=self, path_env=path_env, target=target,
+                               choose_target=SHOW_ICUEAPPS_BUILD)
         dialog.show()
         self._package_dialog = dialog
         return dialog
 
     # ---- import from iCUE (E2, read-only) -----------------------------------------------------------------
-    def open_import_dialog(self) -> ImportDialog:
+    def open_import_dialog(self, load_default: bool = True) -> ImportDialog:
         if self.widgets_folder.root is not None:
             self.widgets_folder.rescan()  # widgets added since the last scan are found too
-        dialog = ImportDialog(self.widgets_folder.entries, self)
+        dialog = ImportDialog(self.widgets_folder.entries, self, folder=self.widgets_folder.root)
         dialog.device = self.device
+
+        def pick_folder() -> None:  # no fixed path: every machine keeps its widgets elsewhere, the user points at them (remembered)
+            self.choose_widgets_folder()
+            dialog.set_entries(self.widgets_folder.entries, self.widgets_folder.root)
+        dialog.widgetsFolderRequested.connect(pick_folder)
+        if load_default and default_storage_path().is_file():
+            dialog.load(default_storage_path())  # iCUE's own file (read-only): no file picker needed in the usual case
 
         def run(candidate, entry, report, personalization) -> None:
             instance = self.import_icue_instance(candidate, entry, report=report, apply_personalization=personalization)

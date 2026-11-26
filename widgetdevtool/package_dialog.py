@@ -88,7 +88,7 @@ class PackageDialog(QDialog):
     buildFinished = Signal(object)  # BuildResult
 
     def __init__(self, source: str | Path, settings: QSettings | None = None, parent=None, path_env: str | None = None,
-                 target: str | None = None) -> None:
+                 target: str | None = None, choose_target: bool = True) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
         self.resize(820, 860)
@@ -174,6 +174,7 @@ class PackageDialog(QDialog):
         widget_card = _card()
         widget_form = _form(widget_card)
         widget_form.addRow(_caption("Target"), self.target_combo)
+        widget_form.setRowVisible(self.target_combo, choose_target)  # False: the target is fixed (iCUE Apps hidden in the main window)
         widget_form.addRow(_caption("Widget"), self.name_label)
         widget_form.addRow(_caption("Version"), self.version_label)
         widget_form.addRow(_caption("Source folder"), self.source_label)
