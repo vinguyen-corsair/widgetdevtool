@@ -11,6 +11,11 @@ Behaviour source (iCUE v5.55, NOT verified against release 5.52.93):
 - TextFieldEditorSetting.qml: commit on Enter or when the focus is lost; Esc reverts to the stored value.
 - SwitchEditorSetting.qml: `onToggled` commits a bool. TimeFormatEditorSettingModel: commits the whole map.
 - TabButtonsEditorSetting / ColorEditorSetting QML files were NOT read: the look is WidgetDevTool's own.
+- sensors-combobox: EditorSettingsModels.cpp SensorsComboboxEditorSettingModel (`sensor()` = the stored value, or the parsed
+  data-default when the key is missing; `setSensor()` ignores an equal value), SensorsComboboxEditorSetting.qml (`indexOfValue`
+  on completion and when the list count changes, "Unavailable" when nothing matches, the stored value is not corrected) and
+  SensorsListModel.cpp (name "device sensor", bare id, connected Temperature / RPM / LoadPercentage sensors; see
+  combobox_sensors for what is approximated).
 
 Not simulated, shown as "Unsupported": see UNSUPPORTED_REASONS. Differences from iCUE are listed in AI_HANDOFF.md.
 """
@@ -19,7 +24,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QColorDialog, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider,
@@ -32,7 +37,8 @@ from .sensor_source import active_source, sources
 from .sensors_mock import DEFAULT_SENSOR_COLOR, PARSE_STUBS
 from .ui_kit import FlowLayout, narrow_combo
 
-EDITABLE_TYPES = ("switch", "slider", "combobox", "tab-buttons", "slider-enum", "textfield", "color", "time-format", "sensors-factory")
+EDITABLE_TYPES = ("switch", "slider", "combobox", "tab-buttons", "slider-enum", "textfield", "color", "time-format", "sensors-factory",
+                  "sensors-combobox")
 OPTION_TYPES = ("combobox", "tab-buttons", "slider-enum")
 # widgetshelpers/src/WidgetPersonalizationSettings.cpp wpSettings: iCUE replaces these from the Screen/Device personalization
 # unless "Custom Style" is on (personalization.py, phase D4). The editor shows the STORED value; the runtime note says what
@@ -41,12 +47,66 @@ from .personalization import WP_KEYS as PERSONALIZATION_KEYS
 UNSUPPORTED_REASONS = {
     "media-selector": "needs the iCUE media assets controller (library, crop, position) - not implemented",
     "colors": "colors list / palette editor - not implemented",
-    "sensors-combobox": "needs the iCUE sensors provider - not implemented",
     "search-combobox": "needs an asynchronous provider call (data-values) - not implemented",
     "accounts-list": "accounts editor - not implemented",
     "app-status": "status of an external application (Stream Deck) - not simulated",
     "stream-deck-virtual-device": "Stream Deck integration - not implemented",
 }
+
+
+# SensorsListModel.cpp keeps the value types Temperature, RPM and LoadPercentage. INFERRED mapping to the type strings the
+# sensor sources give a widget: Temperature -> "temperature", RPM -> "fan" / "pump", LoadPercentage -> "load".
+COMBOBOX_SENSOR_TYPES = frozenset({"temperature", "fan", "pump", "load"})
+
+
+def combobox_sensors(source) -> list:
+    """The sensors iCUE's SensorsListModel offers in a sensors-combobox: connected sensors of the types above only.
+    Sort: iCUE uses (internal device id, sensor type enum, sensor index); this is only APPROXIMATED with
+    (device name, type string, order of the source). NOT simulated: the exclusion of sensors that belong to a
+    CLinkSystemDeviceType::System device (neither source exposes the device type)."""
+    listed = [s for s in (source.get(sensor_id) for sensor_id in source.ids())
+              if s is not None and s.connected and s.type in COMBOBOX_SENSOR_TYPES]
+    return sorted(listed, key=lambda s: (s.device, s.type))  # stable: equal keys keep the source order
+
+
+class _SensorListWatcher(QObject):
+    """Calls `on_change` (debounced) when the active sensor source is switched or its sensor list changes; never while
+    `is_busy()` (an open drop-down), then it waits for another interval. Value changes are never watched: the live source
+    sends about 60 per second."""
+
+    DEBOUNCE_MS = 300
+
+    def __init__(self, parent: QObject, on_change: Callable[[], None], is_busy: Callable[[], bool],
+                 signals: tuple[str, ...] = ("added", "removed", "stateChanged")) -> None:
+        super().__init__(parent)
+        self._on_change, self._is_busy, self._signals = on_change, is_busy, signals
+        self._source = None
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(self.DEBOUNCE_MS)
+        self.timer.timeout.connect(self._fire)
+        sources().activeChanged.connect(self._on_switched)
+        self._watch(active_source())
+
+    def _watch(self, source) -> None:
+        for signal in self._signals:
+            if self._source is not None:
+                try:
+                    getattr(self._source, signal).disconnect(self.timer.start)
+                except (RuntimeError, TypeError):
+                    pass
+            getattr(source, signal).connect(self.timer.start)
+        self._source = source
+
+    def _on_switched(self, _old, new) -> None:
+        self._watch(new)
+        self.timer.start()
+
+    def _fire(self) -> None:
+        if self._is_busy():
+            self.timer.start()
+            return
+        self._on_change()
 
 
 def unsupported_reason(param: SettingParameter) -> str | None:
@@ -177,8 +237,9 @@ class SettingEditor(QWidget):
         if not self.supported:
             lines.append("Unsupported: " + (self.reason or ""))
         elif not self._present:
-            lines.append("Key not stored in this instance: the widget gets no value for it until it is edited "
-                         "(the control shows the empty value of its type).")
+            shown = ("the control shows the data-default, as iCUE's SensorsComboboxEditorSettingModel"
+                     if self.param.data_type == "sensors-combobox" else "the control shows the empty value of its type")
+            lines.append(f"Key not stored in this instance: the widget gets no value for it until it is edited ({shown}).")
         if self.param.name in PERSONALIZATION_KEYS:
             lines.append("Personalization key: the stored value reaches the widget only while Custom Style is on; otherwise "
                          "the Device/Screen personalization replaces it (the stored value is kept).")
@@ -192,6 +253,10 @@ class SettingEditor(QWidget):
             else:
                 lines.append("MOCK sensors (WidgetDevTool catalog, not this PC's hardware). Values: Sensors tab. Add Sensor appends "
                              "{sensorId: data-default, color: #f08e33} as iCUE's SensorsFactoryParametersModel does.")
+        if self.supported and self.param.data_type == "sensors-combobox":
+            lines.append("LIVE sensors of this PC (Olympus Hub, Sensors tab)" if active_source().is_live
+                         else "MOCK sensors (WidgetDevTool catalog, not this PC's hardware)")
+            lines.append("List filtered as iCUE: connected temperature / RPM / load sensors only.")
         lines += self._value_warnings()
         lines += self.param.notes
         self.status.setText("\n".join(lines))
@@ -200,6 +265,12 @@ class SettingEditor(QWidget):
             theme.set_tone(self.status, "error")
 
     def _value_warnings(self) -> list[str]:
+        if self.supported and self.param.data_type == "sensors-combobox":
+            shown = self._shown_sensor
+            if shown and shown.strip("{}") not in self._listed_sensor_ids:
+                return [f"Sensor id {shown} is not in the {active_source().label} list (unknown, disconnected or filtered type): "
+                        "iCUE shows \"Unavailable\"; value kept."]
+            return []
         if not (self.supported and self._present):
             return []
         t, v = self.param.data_type, self._value
@@ -391,13 +462,9 @@ class SettingEditor(QWidget):
         self._sensor_layout = rows
         rows.addWidget(self.add_sensor_button)
         # The sensor list follows the active source (mock / live) and the live discovery, debounced: no rebuild per value change.
-        self._sensor_source = None
-        self._sensor_rebuild = QTimer(self)
-        self._sensor_rebuild.setSingleShot(True)
-        self._sensor_rebuild.setInterval(300)
-        self._sensor_rebuild.timeout.connect(self._on_sensor_list_changed)
-        sources().activeChanged.connect(self._on_sensor_source_switched)
-        self._watch_sensor_source(active_source())
+        self._sensor_watcher = _SensorListWatcher(
+            self, self._on_sensor_list_changed,
+            lambda: any(combo.view().isVisible() for combo, _swatch, _remove in self.sensor_rows))
 
     def _rebuild_sensor_rows(self, rows: QVBoxLayout) -> None:
         while rows.count() > 1:  # the Add Sensor button stays last
@@ -436,24 +503,7 @@ class SettingEditor(QWidget):
             rows.insertWidget(rows.count() - 1, line)
             self.sensor_rows.append((combo, swatch, remove))
 
-    def _watch_sensor_source(self, source) -> None:
-        for signal in ("added", "removed", "stateChanged"):
-            if self._sensor_source is not None:
-                try:
-                    getattr(self._sensor_source, signal).disconnect(self._sensor_rebuild.start)
-                except (RuntimeError, TypeError):
-                    pass
-            getattr(source, signal).connect(self._sensor_rebuild.start)
-        self._sensor_source = source
-
-    def _on_sensor_source_switched(self, _old, new) -> None:
-        self._watch_sensor_source(new)
-        self._sensor_rebuild.start()
-
     def _on_sensor_list_changed(self) -> None:
-        if any(combo.view().isVisible() for combo, _swatch, _remove in self.sensor_rows):
-            self._sensor_rebuild.start()  # never rebuild under an open drop-down
-            return
         self._rebuild_sensor_rows(self._sensor_layout)
         self._refresh_status()
 
@@ -488,6 +538,61 @@ class SettingEditor(QWidget):
         color = QColorDialog.getColor(QColor(str(self._sensor_items[index].get("color", ""))), self, "Sensor color")
         if color.isValid():
             self._edit_sensor(index, "color", color.name())
+
+    def _build_sensors_combobox(self, body: QHBoxLayout) -> None:
+        """iCUE SensorsComboboxEditorSetting: one sensor from SensorsListModel (text "device sensor", value = the bare id)."""
+        combo = narrow_combo(QComboBox(), 6)
+        body.addWidget(combo, 1)
+        self.control = combo
+        self._shown_sensor = ""
+        self._listed_sensor_ids: set[str] = set()
+        combo.activated.connect(self._pick_sensor)
+
+        def apply(present: bool, value: Any) -> None:
+            # SensorsComboboxEditorSettingModel::sensor(): the stored value, or the parsed data-default when the key is missing.
+            self._shown_sensor = _qt_string(value) if present else _qt_string(self.param.default)
+            self._select_shown_sensor()
+        self._apply = apply
+        self._fill_sensor_combo()
+        # dataChanged too: `connected` can change, and it decides whether a sensor is listed.
+        self._sensor_watcher = _SensorListWatcher(self, self._on_combobox_sensors_changed, lambda: combo.view().isVisible(),
+                                                  ("added", "removed", "stateChanged", "dataChanged"))
+
+    def _fill_sensor_combo(self) -> None:
+        combo: QComboBox = self.control
+        updating, self._updating = self._updating, True
+        try:
+            combo.clear()
+            for sensor in combobox_sensors(active_source()):
+                text = f"{sensor.device} {sensor.name}".strip()
+                combo.addItem(text, sensor.id)
+                combo.setItemData(combo.count() - 1, f"{text}\n{sensor.id}", Qt.ItemDataRole.ToolTipRole)
+            self._listed_sensor_ids = {combo.itemData(i) for i in range(combo.count())}
+            self._select_shown_sensor()
+        finally:
+            self._updating = updating
+
+    def _select_shown_sensor(self) -> None:
+        """SensorsComboboxEditorSetting.qml: currentIndex = indexOfValue(model.sensor); no match shows "Unavailable" and the
+        stored value is not corrected."""
+        combo: QComboBox = self.control
+        index = combo.findData(self._shown_sensor.strip("{}"))
+        combo.setCurrentIndex(index)
+        if index < 0:
+            combo.setPlaceholderText("Unavailable")
+            combo.setToolTip(f"Unavailable: {self._shown_sensor}" if self._shown_sensor else "Unavailable: no sensor id")
+        else:
+            combo.setPlaceholderText("")
+            combo.setToolTip(str(combo.itemData(index, Qt.ItemDataRole.ToolTipRole) or ""))
+
+    def _on_combobox_sensors_changed(self) -> None:
+        self._fill_sensor_combo()  # then the selection again from the shown id, as onCountChanged does
+        self._refresh_status()
+
+    def _pick_sensor(self, index: int) -> None:
+        sensor_id = self.control.itemData(index)
+        if sensor_id is not None and sensor_id != self._shown_sensor:  # setSensor(): nothing for an equal value
+            self._commit(sensor_id)
 
     def _commit_time_format(self) -> None:
         self._commit({key: box.isChecked() for key, box in self.checks.items()})
