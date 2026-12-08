@@ -169,11 +169,18 @@ values the page receives; they say NOTHING about how the widget looks in iCUE 5 
 
 ## D3 - what exists
 - `settings_editors.py`: one `SettingEditor` per `SettingParameter`, generated only from the parsed metadata (nothing names a widget or property).
-  `EDITABLE_TYPES` = switch, slider, combobox, tab-buttons, slider-enum, textfield, color, time-format.
-  Commit rules: switch/slider/combobox/tab-buttons/slider-enum/color/time-format commit on the user action; textfield commits on Enter or focus-out, Esc reverts.
+  `EDITABLE_TYPES` = switch, slider, combobox, tab-buttons, slider-enum, textfield, color, time-format, sensors-factory, sensors-combobox.
+  Commit rules: switch/slider/combobox/tab-buttons/slider-enum/color/time-format/sensors-combobox commit on the user action; textfield commits on Enter or focus-out, Esc reverts.
   Nothing is clamped; a stored value outside [min,max] or outside the options is shown + flagged and kept. A missing key is shown empty ("Key not stored")
-  and is created only by the first edit. Personalization keys: see D4 (hidden while Custom Style is off, runtime note).
-- NOT supported (shown as "Unsupported: <reason>", read-only, never commit): `media-selector`, `colors`, `sensors-combobox`, `sensors-factory`,
+  and is created only by the first edit (sensors-combobox shows the parsed data-default instead, as iCUE's `SensorsComboboxEditorSettingModel::sensor()`).
+  Personalization keys: see D4 (hidden while Custom Style is off, runtime note).
+- sensors-combobox (iCUE v5.55 `SensorsComboboxEditorSettingModel`, `SensorsComboboxEditorSetting.qml`, `SensorsListModel.cpp`): the list comes from the
+  ACTIVE sensor source (mock or live) through `combobox_sensors()`: connected sensors of type temperature / fan / pump / load only (INFERRED mapping of
+  Temperature / RPM / LoadPercentage), text `"<device> <name>"`, value = bare id, sorted by (device, type, source order) = an APPROXIMATION of iCUE's
+  (device id, type enum, index). The "System device" exclusion is NOT simulated. A stored id that is not listed shows "Unavailable" + a hint, the value is
+  kept; an equal pick commits nothing. The list is rebuilt (debounced 300 ms, never under an open drop-down) on source switch, sensor added/removed,
+  stateChanged and dataChanged, never on valueChanged. The source watching is shared with sensors-factory (`_SensorListWatcher`).
+- NOT supported (shown as "Unsupported: <reason>", read-only, never commit): `media-selector`, `colors`,
   `search-combobox`, `accounts-list`, `app-status`, `stream-deck-virtual-device`; a combobox/tab-buttons/slider-enum whose options failed to evaluate;
   controls without a parameter (`media-session`, unknown data-type) are listed as "Not editable".
 - Flow: control -> `settingCommitted` -> `MainWindow._on_setting_committed` -> `WidgetInstance.set_value` -> `RuntimeBridge.set_properties` ->

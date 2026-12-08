@@ -488,6 +488,33 @@ class PanelLiveTests(HubTestCase):
         self.assertFalse(self.source.running)
 
 
+class ComboboxLiveTests(HubTestCase):
+    def test_the_sensors_combobox_lists_the_live_sensors_of_the_icue_types_only(self) -> None:
+        from widgetdevtool.instance_store import WidgetInstance
+        from widgetdevtool.properties import parse_settings
+        from widgetdevtool.settings_panel import SettingsPanel
+        devices = default_devices()
+        devices["dm/6"] = sensor_device("0000000d-aaaa-4bbb-8ccc-00000000000d", "CPU Package Power", "Power", "Default", "65", "W")
+        devices["dm/7"] = sensor_device("0000000e-aaaa-4bbb-8ccc-00000000000e", "+12V", "Voltage", "Voltage12", "12.1", "V")
+        source = self.connected(self.make_hub(devices))
+        self.assertEqual(len(source.ids()), 6)
+        self.addCleanup(sources().set_active, catalog())
+        sources().set_active(source)
+        html = ('<html><head><title>t</title><meta name="x-icue-property" content="s" data-type="sensors-combobox" '
+                'data-default="\'\'"></head></html>')
+        settings = parse_settings(html)
+        panel = SettingsPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.set_settings(settings, WidgetInstance.create("t", settings.defaults()))
+        editor = panel.editors["s"]
+        combo = editor.control
+        listed = {combo.itemData(i) for i in range(combo.count())}
+        self.assertEqual(listed, {TEMP_ID, FAN_ID, LOAD_ID})  # clock-speed, power and voltage are dropped
+        self.assertIn("Test CPU Package", [combo.itemText(i) for i in range(combo.count())])
+        self.assertIn("LIVE sensors of this PC", editor.status.text())
+        self.assertEqual((combo.currentIndex(), combo.placeholderText()), (-1, "Unavailable"))  # data-default ''
+
+
 def _sensorbar_folder() -> Path:
     return WIDGETS_DIR / "Sensor Bar" / "widget" / "sensorbar"
 

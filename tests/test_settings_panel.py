@@ -32,6 +32,7 @@ from widgetdevtool.main_window import MainWindow  # noqa: E402
 from widgetdevtool.paths import WIDGETS_DIR  # noqa: E402
 from widgetdevtool.properties import parse_settings  # noqa: E402
 from widgetdevtool.settings_editors import EDITABLE_TYPES  # noqa: E402
+from widgetdevtool.sensor_source import SensorSource  # noqa: E402
 from widgetdevtool.settings_panel import SettingsPanel  # noqa: E402
 
 WIDGETS = WIDGETS_DIR
@@ -61,6 +62,7 @@ ALL = page(
     meta("tx", "textfield", data_label="'Text'", data_default="'hello'"),
     meta("co", "color", data_label="'Color'", data_default="'#112233'"),
     meta("tf", "time-format", data_label="'Time'", data_default="'{\"time12hourFormat\":true,\"amPmEnable\":false}'"),
+    meta("sc", "sensors-combobox", data_label="'Sensor'", data_default="'00000000-0000-4000-8000-mock00000001'"),
     meta("textColor", "color", data_label="'Text Color'", data_default="'#ffffff'"),
     meta("media", "media-selector", data_label="'Media'", data_filters='["image","video","gif"]'),
     meta("conn", "app-status", data_label="'Status'", application="stream-deck"),
@@ -96,8 +98,8 @@ class PanelTestCase(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def build(self, html: str = ALL, data: dict | None = None):
-        settings = parse_settings(html)
+    def build(self, html: str = ALL, data: dict | None = None, plugins: dict | None = None):
+        settings = parse_settings(html, plugins=plugins)
         instance = (WidgetInstance.create("t", settings.defaults()) if data is None else
                     WidgetInstance.restore({"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "typeId": "t", "data": data}))
         panel = SettingsPanel()
@@ -112,7 +114,7 @@ class GeneratedStructureTests(PanelTestCase):
     def test_panel_is_generated_from_the_metadata(self) -> None:
         panel, instance, _ = self.build()
         self.assertEqual([b.title() for b in panel.group_boxes], ["First", "Second", "Demo Widget"])
-        self.assertEqual(list(panel.editors), ["sw", "sl", "cb", "tb", "se", "tx", "co", "tf", "textColor", "media", "conn"])
+        self.assertEqual(list(panel.editors), ["sw", "sl", "cb", "tb", "se", "tx", "co", "tf", "sc", "textColor", "media", "conn"])
         self.assertEqual(panel.editors["sw"].label.text(), "Switch label")
         texts = [lab.text() for lab in panel.group_boxes[0].findChildren(type(panel.header))]
         self.assertIn("Info text", texts)
@@ -284,6 +286,158 @@ class SensorsFactoryEditorTests(PanelTestCase):
         editor.set_value(True, commits[-1][1])
         editor.sensor_rows[0][2].click()
         self.assertEqual(commits[-1], ("s", []))
+
+
+class _FakeSensorSource(SensorSource):
+    """A second source to switch to (stands in for the live one)."""
+
+    label = "fake source"
+
+    def __init__(self, sensors) -> None:
+        super().__init__()
+        self.sensors = {s.id: s for s in sensors}
+
+    def ids(self) -> list[str]:
+        return list(self.sensors)
+
+    def get(self, sensor_id: str):
+        return self.sensors.get(str(sensor_id).strip("{}"))
+
+    def default_id(self, sensor_type: str, kind: str = "") -> str:
+        return next((s.id for s in self.sensors.values() if s.type == sensor_type), "")
+
+
+class SensorsComboboxEditorTests(PanelTestCase):
+    """SensorsComboboxEditorSettingModel / SensorsComboboxEditorSetting.qml / SensorsListModel (iCUE v5.55) on the mock catalog."""
+
+    HTML = ('<html><head><title>t</title>' + meta("s", "sensors-combobox", data_label="'Sensor'",
+            data_default="plugins.Sensorsdataprovider.getDefaultSensorIdBlock('temperature')") + '</head></html>')
+
+    def setUp(self) -> None:
+        from widgetdevtool.sensors_mock import catalog
+        self.addCleanup(catalog().reset)
+
+    def make(self, data: dict | None = None):
+        from widgetdevtool.sensors_mock import PARSE_STUBS
+        panel, instance, commits = self.build(self.HTML, data=data, plugins=PARSE_STUBS)
+        return panel.editors["s"], instance, commits
+
+    @staticmethod
+    def items(combo) -> list[tuple[str, str]]:
+        return [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]
+
+    def wait(self, predicate, timeout: float = 3.0) -> bool:
+        import time
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self.app.processEvents()
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def test_lists_connected_temperature_rpm_and_load_sensors_as_device_and_name(self) -> None:
+        from widgetdevtool.sensors_mock import _sid
+        editor, _, _ = self.make()
+        self.assertTrue(editor.supported)
+        self.assertNotIn("Unsupported", editor.status.text())
+        # sorted by device name, then type: AIO pump, CPU load, CPU temperature, Commander fan, Device temperature, GPU load, GPU temperature
+        self.assertEqual(self.items(editor.control), [
+            ("MOCK AIO Pump", _sid(6)), ("MOCK CPU CPU Load", _sid(3)), ("MOCK CPU CPU Package", _sid(1)),
+            ("MOCK Commander Fan #1", _sid(5)), ("MOCK Device Unavailable Sensor", _sid(8)), ("MOCK GPU GPU Load", _sid(4)),
+            ("MOCK GPU GPU Temperature", _sid(2))])
+        self.assertEqual(editor.control.findData(_sid(7)), -1)  # disconnected: not listed
+        self.assertIn("MOCK sensors", editor.status.text())
+        self.assertIn("List filtered as iCUE", editor.status.text())
+
+    def test_a_new_instance_selects_the_data_default(self) -> None:
+        from widgetdevtool.sensors_mock import _sid
+        editor, instance, commits = self.make()
+        self.assertEqual(instance.data["s"], _sid(1))
+        self.assertEqual(editor.control.currentData(), _sid(1))
+        self.assertNotIn("Unavailable", editor.status.text())
+        self.assertEqual(commits, [])
+
+    def test_only_a_different_user_pick_commits_the_bare_id(self) -> None:
+        from widgetdevtool.sensors_mock import _sid
+        editor, instance, commits = self.make()
+        combo = editor.control
+        index = combo.findData(_sid(2))
+        combo.setCurrentIndex(index)
+        combo.activated.emit(index)
+        self.assertEqual(commits, [("s", _sid(2))])
+        instance.set_value("s", _sid(2))  # programmatic: shown, never committed
+        self.assertEqual((combo.currentData(), len(commits)), (_sid(2), 1))
+        combo.activated.emit(combo.findData(_sid(2)))  # setSensor(): equal value, nothing
+        editor.set_value(True, _sid(3))
+        self.assertEqual((combo.currentData(), commits), (_sid(3), [("s", _sid(2))]))
+        editor.set_value(True, "{" + _sid(4) + "}")  # the stored id may carry braces; the list holds bare ids
+        self.assertEqual(combo.currentData(), _sid(4))
+
+    def test_an_unknown_stored_id_shows_unavailable_and_is_kept(self) -> None:
+        unknown = "{deadbeef-0000-4000-8000-000000000000}"
+        editor, instance, commits = self.make(data={"s": unknown})
+        combo = editor.control
+        self.assertEqual((combo.currentIndex(), combo.placeholderText()), (-1, "Unavailable"))
+        self.assertIn(unknown, combo.toolTip())
+        self.assertIn(f"Sensor id {unknown} is not in the mock catalog list", editor.status.text())
+        self.assertNotEqual(editor.status.property("tone"), "error")
+        self.assertEqual((instance.data["s"], commits), (unknown, []))
+
+    def test_a_missing_key_shows_the_parsed_default(self) -> None:
+        from widgetdevtool.sensors_mock import _sid
+        editor, instance, commits = self.make(data={})
+        self.assertNotIn("s", instance.data)
+        self.assertEqual(editor.control.currentData(), _sid(1))  # SensorsComboboxEditorSettingModel::sensor()
+        self.assertIn("Key not stored", editor.status.text())
+        self.assertEqual(commits, [])
+
+    def test_a_disconnected_sensor_leaves_the_list_and_the_selection_is_kept(self) -> None:
+        from widgetdevtool.sensors_mock import _sid, catalog
+        editor, instance, commits = self.make(data={"s": _sid(2)})
+        combo = editor.control
+        self.assertEqual(combo.currentData(), _sid(2))
+        catalog().set_connected(_sid(2), False)
+        self.assertTrue(self.wait(lambda: combo.findData(_sid(2)) < 0), self.items(combo))
+        self.assertEqual((combo.currentIndex(), combo.placeholderText()), (-1, "Unavailable"))
+        self.assertIn("not in the mock catalog list", editor.status.text())
+        self.assertEqual((instance.data["s"], commits), (_sid(2), []))
+        catalog().set_connected(_sid(2), True)  # listed again: selected again from the shown id (onCountChanged)
+        self.assertTrue(self.wait(lambda: combo.currentData() == _sid(2)), self.items(combo))
+        self.assertEqual(commits, [])
+
+    def test_the_list_is_not_rebuilt_under_an_open_drop_down(self) -> None:
+        from widgetdevtool.sensors_mock import _sid, catalog
+        editor, _, _ = self.make()
+        combo = editor.control
+        combo.showPopup()
+        self.addCleanup(combo.hidePopup)
+        if not combo.view().isVisible():
+            self.skipTest("the drop-down cannot be shown on this platform")
+        catalog().set_connected(_sid(3), False)
+        self.assertFalse(self.wait(lambda: combo.findData(_sid(3)) < 0, 0.8))
+        combo.hidePopup()
+        self.assertTrue(self.wait(lambda: combo.findData(_sid(3)) < 0), self.items(combo))
+
+    def test_switching_the_active_source_rebuilds_the_list(self) -> None:
+        from widgetdevtool.sensor_source import sources
+        from widgetdevtool.sensors_mock import MockSensor, _sid, catalog
+        fake = _FakeSensorSource([
+            MockSensor("aaaaaaaa-0000-4000-8000-000000000001", "Core", "FAKE CPU", "temperature", "", "40", "\u00b0C"),
+            MockSensor("aaaaaaaa-0000-4000-8000-000000000002", "Package Power", "FAKE CPU", "power", "", "65", "W"),
+            MockSensor("aaaaaaaa-0000-4000-8000-000000000003", "12V", "FAKE PSU", "voltage", "", "12.1", "V"),
+            MockSensor("aaaaaaaa-0000-4000-8000-000000000004", "Fan", "FAKE Hub", "fan", "", "900", "RPM")])
+        editor, instance, _ = self.make()
+        self.addCleanup(sources().set_active, catalog())
+        sources().set_active(fake)
+        combo = editor.control
+        expected = [("FAKE CPU Core", "aaaaaaaa-0000-4000-8000-000000000001"), ("FAKE Hub Fan", "aaaaaaaa-0000-4000-8000-000000000004")]
+        self.assertTrue(self.wait(lambda: self.items(combo) == expected), self.items(combo))
+        self.assertEqual((combo.currentIndex(), combo.placeholderText()), (-1, "Unavailable"))  # the mock id is not in this source
+        self.assertIn("not in the fake source list", editor.status.text())
+        self.assertEqual(instance.data["s"], _sid(1))
+        sources().set_active(catalog())
+        self.assertTrue(self.wait(lambda: combo.currentData() == _sid(1)), self.items(combo))
 
 
 class RuntimeFlowTests(PageTestCase):
@@ -536,6 +690,14 @@ class RealWidgetTests(PageTestCase):
         if t == "time-format":
             flipped = {k: not b.isChecked() for k, b in editor.checks.items()}
             return flipped, lambda: [b.click() for b in editor.checks.values()]
+        if t == "sensors-combobox":
+            combo = editor.control
+            ids = [combo.itemData(i) for i in range(combo.count())]
+            other = next((i for i in ids if i != editor._shown_sensor), None)
+            if other is None:
+                return None, None
+            index = ids.index(other)
+            return other, lambda: (combo.setCurrentIndex(index), combo.activated.emit(index))
         return None, None
 
     def exercise(self, folder: Path) -> dict:
@@ -681,6 +843,42 @@ class SensorBarMockTests(PageTestCase):
         self.assertTrue(self.wait(lambda: [(r["label"], r["value"]) for r in self.rows()] == [("\u2014", "\u2014")], 10), self.rows())
         catalog().set_service_ready(True)
         self.assertTrue(self.wait(lambda: [r["value"] for r in self.rows()] == ["45.3 \u00b0C"], 10), self.rows())
+
+
+CHRONO = WIDGETS / "system-monitor" / "CPUGPUMonitor-Chrono"
+
+
+@unittest.skipUnless(CHRONO.is_dir(), "WidgetsXE CPUGPUMonitor-Chrono not present")
+class ChronoSensorsComboboxTests(PageTestCase):
+    """A real widget with sensors-combobox properties (mock sensors): picking a sensor reaches the page without a reload."""
+
+    def setUp(self) -> None:
+        from widgetdevtool.sensors_mock import catalog
+        PageTestCase.setUp(self)
+        self.addCleanup(catalog().reset)
+        self.assertTrue(self.window.open_folder(CHRONO))
+        self.assertTrue(self.wait(lambda: self.window.state.name == "LOADED", 30))
+        self.pump(1.0)
+
+    def test_picking_a_sensor_updates_the_page_live(self) -> None:
+        from widgetdevtool.sensors_mock import _sid
+        panel = self.window.settings_panel
+        combos = [e for e in panel.editors.values() if e.param.data_type == "sensors-combobox"]
+        self.assertTrue(combos)
+        self.assertTrue(all(e.supported and "Unsupported" not in e.status.text() for e in combos))
+        editor = panel.editors["cpuTempSensor"]
+        self.assertEqual(editor.control.currentData(), _sid(1))
+        baseline = [e.message[:160] for e in self.window.console.matching("error", widget_only=True)]
+        reloads = self.window.reload_count
+        index = editor.control.findData(_sid(2))
+        editor.control.setCurrentIndex(index)
+        editor.control.activated.emit(index)
+        self.assertEqual(self.window.bridge.instance.data["cpuTempSensor"], _sid(2))
+        self.assertTrue(self.wait(lambda: self.js("window.cpuTempSensor") == _sid(2), 10))
+        self.pump(0.5)
+        self.assertEqual(self.window.reload_count, reloads)
+        after = [e.message[:160] for e in self.window.console.matching("error", widget_only=True)]
+        self.assertEqual([m for m in after if m not in baseline], [])
 
 
 class FormatBoundTests(unittest.TestCase):
