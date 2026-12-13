@@ -18,7 +18,7 @@ from PySide6.QtGui import QGuiApplication, QImage, QPixmap
 from PySide6.QtWidgets import (QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
-from . import theme
+from . import legacy, theme
 from .device_profiles import DeviceProfile
 from .thumbnails import ImageStats, analyze, render_preview_tile, render_type_tile
 from .ui_kit import button, label
@@ -26,6 +26,9 @@ from .widget_library import SRC_DEFAULT, SRC_ICON, SRC_PREVIEW, GroupInfo, Resol
 
 TONE_MARK = {"error": "✖", "warning": "⚠", "success": "✔", "info": "ℹ", "neutral": "•"}
 TONE_ORDER = ("error", "warning", "info", "neutral", "success")
+APPS_HINT = ("Read-only, nothing is built. \"fixed by build\": the iCUE Apps build (Legacy Compatibility) or Convert for iCUE Apps fixes it "
+             "in a temporary copy. \"must fix in source\": iCUE Apps will not import the widget until the source is changed. The official "
+             "icuewidget validate has the last word.")
 
 
 @dataclass(frozen=True)
@@ -137,6 +140,15 @@ def summary(items: Iterable[Finding]) -> tuple[str, str]:
     return "success", "ok"
 
 
+def icueapps_summary(issues: list[legacy.Issue]) -> tuple[str, str]:
+    """(tone, text) for a non-empty list of iCUE Apps issues."""
+    blocking = sum(not i.fixable for i in issues)
+    count = f"{len(issues)} issue{'s' if len(issues) > 1 else ''}"
+    if blocking:
+        return "error", f"{count}: {blocking} must be fixed in the source before iCUE Apps imports it"
+    return "info", f"{count}, all fixed by build"
+
+
 def _canonical(folder: str | Path) -> str:
     return os.path.normcase(os.path.realpath(str(folder)))
 
@@ -241,6 +253,13 @@ class IcueInfoPanel(QScrollArea):
             head.addWidget(w)
 
         self.checks_box, self.checks_layout = self._section("Checks")
+        self.apps_box, apps_layout = self._section("iCUE Apps check")
+        self.apps_status = label("", wrap=True)
+        self.apps_rows = QVBoxLayout()
+        self.apps_rows.setSpacing(theme.LABEL_GAP)
+        apps_layout.addWidget(self.apps_status)
+        apps_layout.addLayout(self.apps_rows)
+        apps_layout.addWidget(label(APPS_HINT, "hint", wrap=True))
         self.group_box, group_layout = self._section("Group")
         self.group_grid = QGridLayout()
         self.group_grid.setHorizontalSpacing(theme.FIELD_GAP)
@@ -304,7 +323,7 @@ class IcueInfoPanel(QScrollArea):
 
         box.addWidget(self.empty)
         box.addLayout(head)
-        for section in (self.checks_box, self.group_box, self.images_box, self.details_box, self.folder_box):
+        for section in (self.checks_box, self.apps_box, self.group_box, self.images_box, self.details_box, self.folder_box):
             box.addWidget(section)
         box.addStretch(1)
         self.setWidget(content)
@@ -333,9 +352,10 @@ class IcueInfoPanel(QScrollArea):
         self.inspection = None
         self.empty.setText(message or self.EMPTY_TEXT)
         self.empty.setVisible(True)
-        for w in (self.title, self.type_id, self.status, self.checks_box, self.group_box, self.images_box, self.details_box):
+        for w in (self.title, self.type_id, self.status, self.checks_box, self.apps_box, self.group_box, self.images_box, self.details_box):
             w.setVisible(False)
         self.report.clear()
+        self.apps_issues = None
 
     def show_inspection(self, inspection: Inspection) -> None:
         self.inspection = inspection
@@ -343,6 +363,7 @@ class IcueInfoPanel(QScrollArea):
         self.empty.setVisible(False)
         for w in (self.title, self.type_id, self.status, self.checks_box, self.group_box, self.images_box, self.details_box):
             w.setVisible(True)
+        self.apps_box.setVisible(False)  # shown by show_icueapps_check
         self.title.setText(entry.name or entry.folder.name)
         self.type_id.setText(entry.type_id)
         tone, text = summary(inspection.findings)
@@ -384,6 +405,25 @@ class IcueInfoPanel(QScrollArea):
         self.type_tile.set_image(render_type_tile(inspection.icon))
         self.type_selected_tile.set_image(render_type_tile(inspection.icon, selected=True))
         self.report.setPlainText(inspection.report)
+
+    def show_icueapps_check(self, issues: list[legacy.Issue] | None, error: str | None = None) -> None:
+        """The read-only iCUE Apps check of the shown widget: each legacy.analyze issue with its status. `error`: the check could not run."""
+        self.apps_issues = issues
+        self._clear_layout(self.apps_rows)
+        self.apps_box.setVisible(True)
+        if error is not None:
+            tone, text = "error", f"Cannot check: {error}"
+        elif not issues:
+            tone, text = "success", "no known issue (icuewidget validate decides)"
+        else:
+            tone, text = icueapps_summary(issues)
+        self.apps_status.setText(f"{TONE_MARK[tone]}  {text}")
+        theme.set_tone(self.apps_status, tone)
+        for issue in issues or []:
+            row = label(f"{TONE_MARK['info' if issue.fixable else 'error']}  {legacy.format_issue(issue)}", wrap=True)
+            row.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            theme.set_tone(row, "info" if issue.fixable else "error")
+            self.apps_rows.addWidget(row)
 
     @staticmethod
     def _clear_layout(layout) -> None:

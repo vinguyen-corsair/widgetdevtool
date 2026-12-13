@@ -1,16 +1,19 @@
 r"""Legacy Compatibility packaging (U2.1) and the staging copy of the iCUE Apps build (U2.2): build a widget written for the older WidgetsXE
 format with the OFFICIAL icuewidget CLI, through a temporary STAGING copy. The source folder is never written.
 
-Verified (icuewidget-cli 0.5.1 source `src-node/validation.js`, `head-rules.js`, `xml-head.js`; real CLI runs on copies of RSS Feeder 2.0.5,
-Basketball Scores 2.0.8, Smoke Clock 1.0.3):
+Verified (icuewidget-cli 0.5.2 source `src-node/validation.js`, `head-rules.js`, `xml-head.js`; real CLI runs on copies of RSS Feeder 2.0.5,
+Basketball Scores 2.0.8, Smoke Clock 1.0.3 and Doodle Pad 1.0.0):
 - `manifest.min_app_version` is required (format `5.45` / `5.45.104`). None of the WidgetsXE widgets has it (also none of the 52 published
   `.icuewidget` files). The value is NOT guessed: it comes from the iCUE Apps build dialog (pre-filled with the documented minimum, editable);
   an existing value is kept as it is.
 - Void elements in `<head>` (outside comments / inline script / style) must self-close: `<link ...>` -> `<link ... />`. Adding the slash does not
   change how an HTML parser (Chromium) reads the element (a void element has no content either way). Applied only when Legacy Compatibility
   is ON (`self_close=True`).
-Only these two changes are applied. Everything else the CLI rejects (e.g. a `<header>` element in the body, non-ASCII in `<head>`, inline
-script content that is not XML) is REPORTED, never rewritten: it would change markup, CSS selectors or behaviour.
+- Everything before `</head>` must be ASCII. Non-ASCII characters inside `<!-- -->` comments are replaced with ASCII (dashes -> `-`,
+  typographic quotes -> `'` / `"`) or removed; a comment is never shown or run, so nothing visible changes. Applied only when Legacy
+  Compatibility is ON, like the self-closing.
+Only these three changes are applied. Everything else the CLI rejects (e.g. a `<header>` element in the body, non-ASCII in `<title>` or in an
+attribute value, inline script content that is not XML) is REPORTED, never rewritten: it would change markup, CSS selectors or behaviour.
 """
 from __future__ import annotations
 
@@ -29,6 +32,18 @@ PROTECTED_RE = re.compile(r"<!--[\s\S]*?-->|<script\b[\s\S]*?</script>|<style\b[
 VOID_RE = re.compile(rf"<({VOID})\b[^>]*?>", re.I)
 HINT_RE = re.compile(r"(?:iCUE[^\n]{0,30}?|\b)(5\.\d{2}(?:\.\d+)?)\s*(?:\+|or (?:higher|later|newer))|min_app_version\"?\s*:\s*\"(5\.\d{2}(?:\.\d+)?)\"", re.I)
 TEXT_SUFFIXES = {".html", ".htm", ".md", ".txt", ".json"}
+NON_ASCII_RE = re.compile(r"[^\x00-\x7f]")
+BLOCK_RE = re.compile(r"<(style|script)\b([^>]*)>([\s\S]*?)</\1\s*>", re.I)  # head-rules.js inline <style>/<script> blocks
+GROUPS_RE = re.compile(r"""\bid\s*=\s*["']x-icue-groups["']""", re.I)
+XML_UNSAFE_RE = re.compile(r"[<&]|--")
+# ASCII stand-ins for the non-ASCII characters typically found in comments; any other non-ASCII character in a comment is removed.
+ASCII_STAND_INS = {
+    **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"),
+    **dict.fromkeys("\u2018\u2019\u201a\u201b\u2032", "'"),
+    **dict.fromkeys("\u201c\u201d\u201e\u201f\u2033", '"'),
+    **dict.fromkeys("\u00a0\u2002\u2003\u2009\u202f", " "),
+    "\u2026": "...",
+}
 STAGE_PREFIX = "wdt_stage_"  # %TEMP%\wdt_stage_*: every build copy (iCUE 5 and iCUE Apps); always removed after the build
 
 
@@ -38,6 +53,17 @@ class Issue:
     fixable: bool       # True = one of the verified Legacy changes handles it
     detail: str
     lines: list[int] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        """What happens to the issue in the iCUE Apps build (with Legacy Compatibility)."""
+        return "fixed by build" if self.fixable else "must fix in source"
+
+
+def format_issue(issue: Issue) -> str:
+    """One line per issue, as the iCUE tab and Scan Packages show it: `<status>: <detail> (lines 7, 10)`."""
+    where = f" (line{'s' if len(issue.lines) > 1 else ''} {', '.join(map(str, issue.lines))})" if issue.lines else ""
+    return f"{issue.status}: {issue.detail}{where}"
 
 
 @dataclass
@@ -93,8 +119,76 @@ def self_close_head(html: str) -> tuple[str, int]:
     return "".join(pieces), len(tags)
 
 
+def _head_prefix_end(html: str) -> int:
+    """End of `</head>` (everything iCUE parses as XML), 0 without a <head>."""
+    match = _head(html)
+    return match.end() if match else 0
+
+
+def head_comment_spans(html: str) -> list[tuple[int, int]]:
+    """(start, end) of every `<!-- -->` comment before `</head>`, outside inline script / style (whose content is code, not a comment)."""
+    end = _head_prefix_end(html)
+    return [(m.start(), m.end()) for m in PROTECTED_RE.finditer(html[:end]) if m.group(0).startswith("<!--")]
+
+
+def non_ascii_head(html: str) -> tuple[list[int], list[int]]:
+    """(positions inside head comments, positions elsewhere) of the non-ASCII characters before `</head>`."""
+    spans = head_comment_spans(html)
+    in_comments, elsewhere = [], []
+    for m in NON_ASCII_RE.finditer(html, 0, _head_prefix_end(html)):
+        (in_comments if any(a <= m.start() < b for a, b in spans) else elsewhere).append(m.start())
+    return in_comments, elsewhere
+
+
+def _ascii_comment_body(body: str) -> str:
+    """The comment body with every non-ASCII character replaced or removed, never creating `--` or a trailing `-` (XML comment rule)."""
+    tokens = [(ch, False) if ord(ch) < 128 else (ASCII_STAND_INS.get(ch, ""), True) for ch in body]
+    out: list[str] = []
+    for index, (text, replaced) in enumerate(tokens):
+        if replaced:
+            following = next((t for t, _ in tokens[index + 1:] if t), None)
+            joins_dash = bool(out) and out[-1].endswith("-")
+            if text == "-" and (joins_dash or following is None or following.startswith("-")):
+                text = " "
+            elif text == "" and joins_dash and following is not None and following.startswith("-"):
+                text = " "
+        out.append(text)
+    return "".join(out)
+
+
+def ascii_head_comments(html: str) -> tuple[str, int]:
+    """Non-ASCII characters inside the `<head>` comments -> ASCII (see ASCII_STAND_INS; others removed). Returns (html, characters changed);
+    nothing outside those comments changes."""
+    pieces, pos, count = [], 0, 0
+    for start, end in head_comment_spans(html):
+        body = html[start + 4:end - 3]
+        found = len(NON_ASCII_RE.findall(body))
+        if not found:
+            continue
+        pieces.append(html[pos:start + 4] + _ascii_comment_body(body))
+        pos, count = end - 3, count + found
+    pieces.append(html[pos:])
+    return "".join(pieces), count
+
+
+def head_inline_xml(html: str) -> list[int]:
+    """Lines of the inline <style>/<script> blocks before `</head>` whose content breaks strict XML ('<', '&' or '--'). The
+    `x-icue-groups` script belongs in <head> and is skipped; blocks inside comments are not code."""
+    end = _head_prefix_end(html)
+    comments = head_comment_spans(html)
+    lines = []
+    for block in BLOCK_RE.finditer(html, 0, end):
+        if any(a <= block.start() < b for a, b in comments):
+            continue
+        if block.group(1).lower() == "script" and GROUPS_RE.search(block.group(2)):
+            continue
+        if XML_UNSAFE_RE.search(block.group(3)):
+            lines.append(_line(html, block.start()))
+    return lines
+
+
 def analyze(root: str | Path) -> list[Issue]:
-    """Static report of the CLI 0.5.1 rules that legacy WidgetsXE widgets break (all of them at once; the CLI stops at the first)."""
+    """Static report of the CLI 0.5.2 rules that legacy WidgetsXE widgets break (all of them at once; the CLI stops at the first)."""
     root = Path(root)
     issues: list[Issue] = []
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8-sig"))
@@ -116,9 +210,18 @@ def analyze(root: str | Path) -> list[Issue]:
     if tags:
         issues.append(Issue("void-elements", True, f"{len(tags)} void element(s) in <head> do not self-close", [_line(html, s) for s, _, _ in tags]))
     head_end = match.end()
-    non_ascii = sorted({_line(html, m.start()) for m in re.finditer(r"[^\x00-\x7f]", html[:head_end])})
-    if non_ascii:
-        issues.append(Issue("non-ascii-head", False, "non-ASCII characters before </head>", non_ascii))
+    in_comments, elsewhere = non_ascii_head(html)
+    if in_comments:
+        issues.append(Issue("non-ascii-head", True, f"{len(in_comments)} non-ASCII character(s) inside <head> comments (the build copy "
+                            "replaces them with ASCII)", sorted({_line(html, p) for p in in_comments})))
+    if elsewhere:
+        issues.append(Issue("non-ascii-head", False, f"{len(elsewhere)} non-ASCII character(s) before </head> outside comments (<title>, "
+                            "attribute values, inline script/style): changing them would change what the widget shows or does, so they "
+                            "are NOT rewritten", sorted({_line(html, p) for p in elsewhere})))
+    inline = head_inline_xml(html)
+    if inline:
+        issues.append(Issue("head-inline-xml", False, "inline <style>/<script> in <head> contains '<', '&' or '--': iCUE parses <head> as "
+                            "strict XML, so the import can fail; move the code to <body> or an external file", inline))
     after = [m for m in re.finditer(r"</?(head[a-z0-9-]*)\b", html[head_end:], re.I)]
     if after:
         issues.append(Issue("head-lookalike", False, "'<header>' (or another '<head...' text) after </head>: iCUE would cut the head there; "
@@ -164,7 +267,7 @@ def _add_min_app_version(text: str, value: str) -> str:
 def stage(source: str | Path, min_app_version: str | None, self_close: bool = True) -> Staging:
     """Copy the package root into a new temporary folder and apply ONLY the verified changes. The source is read, never written.
     `min_app_version` is required when the manifest has none (ValueError otherwise) and must match the iCUE version format; an existing
-    non-empty value is kept unchanged. `self_close`: also self-close the open void elements in <head> (Legacy Compatibility)."""
+    non-empty value is kept unchanged. `self_close` (Legacy Compatibility): also self-close the open void elements in <head> and make the <head> comments ASCII."""
     source = Path(source).resolve()
     manifest_text = (source / "manifest.json").read_text(encoding="utf-8-sig")
     manifest = json.loads(manifest_text)
@@ -187,9 +290,14 @@ def stage(source: str | Path, min_app_version: str | None, self_close: bool = Tr
             raw = index.read_bytes().decode("utf-8")
             fixed, count = self_close_head(raw)
             if count:
+                changes.append(Change("index.html", f"self-closed {count} void element(s) in <head> (e.g. <link ...> -> <link ... />)"))
+            fixed, replaced = ascii_head_comments(fixed)
+            if replaced:
+                changes.append(Change("index.html", f"replaced {replaced} non-ASCII character(s) inside <head> comments with ASCII "
+                                                    "(e.g. em dash -> -)"))
+            if fixed != raw:
                 before["index.html"] = raw
                 index.write_bytes(fixed.encode("utf-8"))
-                changes.append(Change("index.html", f"self-closed {count} void element(s) in <head> (e.g. <link ...> -> <link ... />)"))
         diff = "".join(
             "".join(difflib.unified_diff(old.splitlines(keepends=True), (staged / name).read_bytes().decode("utf-8").splitlines(keepends=True),
                                          fromfile=f"source/{name}", tofile=f"staging/{name}", n=0))

@@ -33,6 +33,7 @@ The tool remembers your open widgets and settings for the next start.
 |---|---|
 | **Open Widget** (Ctrl+O) | Open a widget folder (the one with `manifest.json` and `index.html`). |
 | **Open Package** (Ctrl+Shift+O) | Open a downloaded `.icuewidget`: it is unpacked next to your other widgets, then opened. |
+| **Scan Packages** (Ctrl+Shift+K) | Check `.icuewidget` packages for iCUE Apps without opening them. **Choose Packages…** picks one or more files (Ctrl+A in the dialog picks a whole folder, Downloads by default); the scan starts right after, and each package gets the status ok, fixable, blocked or unreadable. **Copy Report** copies a Markdown table. **Open in Tool** opens the selected package. **Convert for iCUE Apps…** builds `<name>-icueapps.icuewidget` from a temporary copy (needs the `icuewidget` CLI). The original packages are never changed. |
 | **Import from iCUE** (Ctrl+I) | Copy the settings of a widget you placed in iCUE into the tool, to see what iCUE shows. Read-only: iCUE is never changed. |
 | **Build Package** (Ctrl+Shift+B) | Build a `.icuewidget` file of the open widget, ready to install in iCUE 5. |
 | Top of the preview | Pick the device (XENEON EDGE, pump LCD...), the widget size and the orientation. |
@@ -40,7 +41,7 @@ The tool remembers your open widgets and settings for the next start.
 | **Console** (bottom) | The widget's JavaScript logs and errors. |
 | **Settings** tab (right) | Change the widget's settings, as in iCUE. |
 | **Personalization** tab | The device/screen colours iCUE gives a widget when its Custom Style is off. |
-| **iCUE** tab | How iCUE sees the widget: id, group, thumbnails, and warnings (e.g. a missing or dark thumbnail). Also where you change the widgets folder. |
+| **iCUE** tab | How iCUE sees the widget: id, group, thumbnails, and warnings (e.g. a missing or dark thumbnail). Also where you change the widgets folder. The **iCUE Apps check** lists what would stop iCUE Apps from importing the widget, each marked `fixed by build` or `must fix in source` with line numbers (read-only). |
 | **Sensors** tab | Only for widgets that use PC sensors: invented test values, or the real sensors of this PC (needs iCUE Apps running). |
 
 **Widgets folder**: the folder that holds all your widget folders. The tool finds it from the first widget you open; change it in the **iCUE** tab. Import from iCUE and Open Package use it.

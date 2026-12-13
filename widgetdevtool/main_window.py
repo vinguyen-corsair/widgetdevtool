@@ -36,11 +36,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import icons, theme
+from . import icons, legacy, theme
 
 from .icue_import import build_instance, default_storage_path, personalization_values
 from .import_dialog import ImportDialog
 from .package_dialog import PackageDialog
+from .scan_dialog import ScanDialog
 from .packager import TARGET_ICUE5, TARGET_ICUEAPPS
 from .instance_runtime import InstanceRuntime, new_instance_for, type_id_of
 from .instance_storage import StorageLayout, storage_name
@@ -231,6 +232,10 @@ class MainWindow(QMainWindow):
                                           tooltip="Add a downloaded .icuewidget to the widgets folder as source, then open it.\n"
                                                   "A widget whose typeId is already there is opened, not extracted. Nothing is overwritten.")
         self.open_package_button.clicked.connect(self.choose_package)
+        self.scan_packages_button = button("Scan Packages", "search", shortcut="Ctrl+Shift+K",
+                                           tooltip="Check every .icuewidget of a folder for iCUE Apps without opening them (read-only),\n"
+                                                   "then open one in the tool or convert it for iCUE Apps.")
+        self.scan_packages_button.clicked.connect(lambda: self.open_scan_dialog())
         self.import_icue_button = button("Import from iCUE", "import", shortcut="Ctrl+I",
                                          tooltip="Read-only: read an iCUE dashlcd storage file and create a NEW instance with the stored settings.")
         self.import_icue_button.clicked.connect(self.open_import_dialog)
@@ -259,14 +264,14 @@ class MainWindow(QMainWindow):
         bar.setContentsMargins(10, 6, 10, 6)
         bar.setSpacing(theme.SPACING)
         bar.addWidget(self.brand_label, 1)
-        for widget in (self.open_button, self.open_package_button, self.import_icue_button):
+        for widget in (self.open_button, self.open_package_button, self.scan_packages_button, self.import_icue_button):
             bar.addWidget(widget)
         bar.addSpacing(12)
         bar.addWidget(self.instances_toggle)
         bar.addWidget(self.inspector_toggle)
         bar.addSpacing(8)
         bar.addWidget(self.package_button)
-        self._top_texts = {b: b.text() for b in (self.open_button, self.open_package_button, self.import_icue_button)}
+        self._top_texts = {b: b.text() for b in (self.open_button, self.open_package_button, self.scan_packages_button, self.import_icue_button)}
         self._top_compact = False
         self.top_bar.installEventFilter(self)
 
@@ -280,8 +285,8 @@ class MainWindow(QMainWindow):
         bar = self.top_bar.layout()
         margins = bar.contentsMargins()
         need = margins.left() + margins.right() + 12 + 8 + bar.spacing() * (bar.count() - 1) + self.brand_label.fontMetrics().horizontalAdvance("iCUE")
-        need += sum(w.sizeHint().width() for w in (self.open_button, self.open_package_button, self.import_icue_button, self.instances_toggle,
-                                                   self.inspector_toggle, self.package_button))
+        need += sum(w.sizeHint().width() for w in (self.open_button, self.open_package_button, self.scan_packages_button, self.import_icue_button,
+                                                   self.instances_toggle, self.inspector_toggle, self.package_button))
         compact = self.top_bar.width() < need
         if compact:
             for widget in self._top_texts:
@@ -1254,6 +1259,16 @@ class MainWindow(QMainWindow):
         if self.widgets_folder.adopt(check.folder):  # emits changed -> this method again, with the folder known
             return
         self.icue_info_panel.show_inspection(inspect(check.folder, self.widgets_folder.entries, self.device))
+        self._refresh_icueapps_check(check.folder)
+
+    def _refresh_icueapps_check(self, folder: Path) -> None:
+        """The read-only iCUE Apps check in the iCUE tab (shown whether or not the iCUE Apps build is offered): files are only read."""
+        try:
+            issues = legacy.analyze(folder)
+        except (OSError, ValueError) as exc:
+            self.icue_info_panel.show_icueapps_check(None, str(exc))
+        else:
+            self.icue_info_panel.show_icueapps_check(issues)
 
     def _refresh_sensors_tab(self, check: WidgetCheck | None) -> None:
         """The Sensors tab only matters to a widget that declares the Sensorsdataprovider plugin: hidden for every other widget."""
@@ -1545,6 +1560,13 @@ class MainWindow(QMainWindow):
                                choose_target=SHOW_ICUEAPPS_BUILD)
         dialog.show()
         self._package_dialog = dialog
+        return dialog
+
+    # ---- Scan Packages / Convert for iCUE Apps (its own entry point: works while the iCUE Apps build is hidden) -------------
+    def open_scan_dialog(self, settings=None, path_env: str | None = None) -> ScanDialog:
+        dialog = ScanDialog(self, settings=settings, open_package=self.open_package, path_env=path_env)
+        dialog.show()
+        self._scan_dialog = dialog
         return dialog
 
     # ---- import from iCUE (E2, read-only) -----------------------------------------------------------------

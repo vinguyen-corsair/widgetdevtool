@@ -129,6 +129,22 @@ def destination(info: PackageInfo, root: str | Path) -> tuple[Path, Path]:
     return project, project / "widget" / info.base_name
 
 
+def extract_files(info: PackageInfo, folder: str | Path) -> Path:
+    """Write the package files (prefix stripped) into the existing `folder`, every path checked to stay inside it. Returns `folder`."""
+    folder = Path(folder)
+    base = str(folder.resolve())
+    with zipfile.ZipFile(info.path) as archive:
+        for member in info.members:
+            relative = member[len(info.prefix):]
+            out = folder.joinpath(*PurePosixPath(relative).parts)
+            if os.path.commonpath([base, str(out.resolve())]) != base:
+                raise PackageError(f"unsafe path in the archive: {member!r}")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member) as src, open(out, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+    return folder
+
+
 def extract(info: PackageInfo, root: str | Path) -> Path:
     """Extract the package into the widgets folder (see the module doc). Returns the widget folder. Never overwrites."""
     project, target = destination(info, root)
@@ -140,15 +156,7 @@ def extract(info: PackageInfo, root: str | Path) -> Path:
     staging = target.parent / f".wdt-extract-{uuid.uuid4().hex}"
     try:
         staging.mkdir()
-        with zipfile.ZipFile(info.path) as archive:
-            for member in info.members:
-                relative = member[len(info.prefix):]
-                out = staging.joinpath(*PurePosixPath(relative).parts)
-                if os.path.commonpath([str(staging.resolve()), str(out.resolve())]) != str(staging.resolve()):
-                    raise PackageError(f"unsafe path in the archive: {member!r}")
-                out.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(member) as src, open(out, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
+        extract_files(info, staging)
         staging.rename(target)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
