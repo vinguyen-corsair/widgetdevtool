@@ -3,14 +3,14 @@
 
 - iCUE 5 (`TARGET_ICUE5`): the format the installed iCUE 5 accepts today, as WidgetsXE builds it (`tools/build-widgets.ps1`: .NET ZipFile,
   CompressionLevel.Optimal, the widget folder's files at the archive root, `/` separators, no directory entries; e.g. the working
-  `sensorbar-1.0.6.icuewidget`). The tool zips itself (Deflate, same layout); `icuewidget validate` is NOT run (CLI 0.5.1 rejects every legacy
+  `sensorbar-1.0.6.icuewidget`). The tool zips itself (Deflate, same layout); `icuewidget validate` is NOT run (CLI 0.5.2 rejects every legacy
   manifest for the missing `min_app_version`) and the manifest is packaged byte-identical (no `min_app_version` added). Checked instead:
   required files, manifest JSON/id/name/semver version, preview icon, modules, translation.json, local href/src assets, archive layout.
 - iCUE Apps (`TARGET_ICUEAPPS`): the OFFICIAL `icuewidget` CLI (npm package icuewidget-cli) validates and packages the temporary copy; a missing
   `min_app_version` is added to that copy only (value from the dialog, default = the documented minimum), an existing one is kept. Remaining
   validation errors are shown, never fixed. The archive is then checked against the iCUE Apps manifest requirements. The CLI is never installed.
 
-CLI facts used (icuewidget-cli 0.5.1 source, src-node/cli.js, read on GitHub; to be re-checked with `package --help` at run time):
+CLI facts used (icuewidget-cli 0.5.2 source, src-node/cli.js; to be re-checked with `package --help` at run time):
 - `icuewidget validate <dir>` / `icuewidget package <dir> [-o|--output <file>]`; errors -> stderr "Error: ..." and exit code 1.
 - Without -o the package goes NEXT TO the widget folder (`<parent>/<slug>.icuewidget`) - inside WidgetsXE - so -o is always passed.
 - An -o path without the `.icuewidget` extension gets it appended; the archive includes every file under the root except dot-files/dirs,
@@ -54,7 +54,7 @@ SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")  # icuewidget-cli constants.js SEMVER
 DOCUMENTED_MIN_APP_VERSION = "5.47"
 DOCUMENTED_MIN_APP_VERSION_SOURCE = ('iCUE widget docs, Getting Started > Prerequisites: "Developing widgets for iCUE requires iCUE 5.47 or '
                                      'later" (docs.elgato.com/icue/widgets, Widget API 1.9.0)')
-# docs specification.md "Schema Properties" (Required = Yes) and icuewidget-cli 0.5.1 validation.js
+# docs specification.md "Schema Properties" (Required = Yes) and icuewidget-cli 0.5.2 validation.js
 ICUEAPPS_REQUIRED_STRINGS = ("author", "id", "name", "description", "version", "preview_icon", "min_app_version", "min_framework_version")
 ICUEAPPS_PLATFORMS = {"windows"}
 ICUEAPPS_DEVICE_TYPES = {"dashboard_lcd", "pump_lcd", "keyboard_lcd"}
@@ -479,7 +479,7 @@ def build(cli: CliInfo | None, source: str | Path, output_dir: str | Path, manif
     -> archive checks -> atomic replace of the target. A failure or cancel removes the temp file and leaves an existing package untouched;
     a source change during the build fails it; the temporary copy is always removed.
     iCUE 5: no CLI (see the module doc). iCUE Apps: `min_app_version` is used only when the manifest has none; `legacy_mode` also self-closes
-    the void elements in <head> of the copy; then `icuewidget validate`, and only if it passed `icuewidget package`."""
+    the void elements in <head> of the copy and makes its <head> comments ASCII; then `icuewidget validate`, and only if it passed `icuewidget package`."""
     if target not in TARGET_LABELS:
         raise ValueError(f"unknown target: {target}")
     if target == TARGET_ICUEAPPS and cli is None:

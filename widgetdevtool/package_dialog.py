@@ -139,15 +139,16 @@ class PackageDialog(QDialog):
         self.min_version_edit.textChanged.connect(lambda _t: self._update_build_enabled())
         self.min_version_source = _selectable()
         self.hints_label = _selectable()
-        # Legacy Compatibility (U2.1, iCUE Apps only): OFF by default; self-closes the void elements in <head> of the build copy.
+        # Legacy Compatibility (U2.1, iCUE Apps only): OFF by default; self-closes the void elements in <head> of the build copy and makes its
+        # <head> comments ASCII.
         self.advanced_toggle = button("Advanced options", "chevron-right", variant="ghost", checkable=True, tool=True,
                                       tooltip="Show or hide Legacy Compatibility")
         self.advanced_toggle.toggled.connect(self._on_advanced_toggled)
         self.legacy_check = QCheckBox("Legacy Compatibility")
-        self.legacy_check.setToolTip("Also self-close the void elements in <head> of the temporary build copy (<link ...> -> <link ... />). "
-                                     "The source folder is never changed.")
+        self.legacy_check.setToolTip("Also self-close the void elements in <head> of the temporary build copy (<link ...> -> <link ... />) "
+                                     "and replace non-ASCII characters inside its <head> comments with ASCII. The source folder is never changed.")
         self.legacy_check.toggled.connect(self._on_legacy_toggled)
-        self.legacy_help = QLabel("Applies one more verified format fix to the temporary build copy. The source folder is never changed; "
+        self.legacy_help = QLabel("Applies two more verified format fixes to the temporary build copy. The source folder is never changed; "
                                   "anything else the CLI rejects is reported, not fixed.")
         self.legacy_help.setWordWrap(True)
         self.legacy_help.setProperty("role", "hint")
@@ -310,7 +311,7 @@ class PackageDialog(QDialog):
         for issue in issues:
             if issue.rule == "min_app_version":
                 continue
-            handled = issue.rule == "void-elements" and fixed_by_legacy
+            handled = issue.fixable and fixed_by_legacy
             failing = failing or not handled
             where = f" (lines {issue.lines[:6]})" if issue.lines else ""
             suffix = "handled by Legacy Compatibility" if handled else (
@@ -353,7 +354,7 @@ class PackageDialog(QDialog):
         """Stage into a temporary copy, show the change list and the diff, delete the copy. Nothing is built."""
         value = self.min_version_edit.text().strip() if self.needs_min_version else None
         issues = legacy.analyze(self.source)
-        lines = ["iCUE Apps build copy preview (nothing is built; the source folder is not changed)", "", "Analysis (CLI 0.5.1 rules):"]
+        lines = ["iCUE Apps build copy preview (nothing is built; the source folder is not changed)", "", "Analysis (CLI 0.5.2 rules):"]
         for issue in issues:
             where = f" - lines {issue.lines[:12]}" if issue.lines else ""
             lines.append(f"  [{'fixed' if issue.fixable else 'NOT FIXED'}] {issue.detail}{where}")
